@@ -4,7 +4,7 @@
 
 ## Install
 
-To get started generaing Rust code from ProtoBufs, add this to your `Cargo.toml`
+To get started generating Rust code from ProtoBufs, add this to your `Cargo.toml`
 ```toml
 [dependencies]
 protobuf = "3.7"
