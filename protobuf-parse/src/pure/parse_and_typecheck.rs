@@ -312,8 +312,8 @@ mod test {
     use std::fmt;
 
     use crate::proto_path::ProtoPath;
-    use crate::pure::parse_and_typecheck::ProtoPathResolver;
-    use crate::pure::parse_and_typecheck::ResolvedProtoFile;
+    use crate::pure::ProtoPathResolver;
+    use crate::pure::ResolvedProtoFile;
     use crate::ProtoPathBuf;
 
     #[test]
