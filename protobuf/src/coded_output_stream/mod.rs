@@ -1024,6 +1024,8 @@ mod test {
     use super::*;
     use crate::hex::decode_hex;
     use crate::hex::encode_hex;
+    use crate::well_known_types::struct_::NullValue;
+    use crate::CodedInputStream;
 
     fn test_write<F>(expected: &str, mut gen: F)
     where
@@ -1116,6 +1118,36 @@ mod test {
         test_write("ff ff ff ff ff ff ff ff ff 01", |os| {
             os.write_int32_no_tag(-1)
         });
+    }
+
+    #[test]
+    fn test_packed_enum_with_negative_value() {
+        let values = [-1, 0, 128].map(EnumOrUnknown::<NullValue>::from_i32);
+        let mut bytes = Vec::new();
+        {
+            let mut os = CodedOutputStream::vec(&mut bytes);
+            os.write_repeated_packed_enum_or_unknown(16, &values)
+                .unwrap();
+            os.flush().unwrap();
+        }
+        assert_eq!(
+            "82 01 0d ff ff ff ff ff ff ff ff ff 01 00 80 01",
+            encode_hex(&bytes)
+        );
+        assert_eq!(
+            bytes.len() as u64,
+            crate::rt::vec_packed_enum_or_unknown_size(16, &values)
+        );
+
+        let mut input = CodedInputStream::from_bytes(&bytes);
+        assert_eq!(
+            (16, WireType::LengthDelimited),
+            input.read_tag_unpack().unwrap()
+        );
+        let mut decoded = Vec::new();
+        crate::rt::read_repeated_packed_enum_or_unknown_into(&mut input, &mut decoded).unwrap();
+        assert_eq!(values, decoded.as_slice());
+        assert!(input.eof().unwrap());
     }
 
     #[test]
