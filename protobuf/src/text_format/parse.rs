@@ -65,13 +65,21 @@ impl<'a> Parser<'a> {
         Ok(self.tokenizer.next_ident()?)
     }
 
-    fn read_colon(&mut self, desc: &'static str) -> ParseResult<()> {
+    fn read_scalar_colon(&mut self, t: &RuntimeType) -> ParseResult<()> {
+        let desc = match t {
+            RuntimeType::Enum(_) => "enum",
+            RuntimeType::U64 => "u64",
+            RuntimeType::I32 | RuntimeType::I64 | RuntimeType::U32 => "int value",
+            RuntimeType::F32 | RuntimeType::F64 => "float value",
+            RuntimeType::Bool => "bool value",
+            RuntimeType::String => "string value",
+            RuntimeType::VecU8 => "bytes value",
+            RuntimeType::Message(_) => return Ok(()),
+        };
         Ok(self.tokenizer.next_symbol_expect_eq(':', desc)?)
     }
 
     fn read_enum<'e>(&mut self, e: &'e EnumDescriptor) -> ParseResult<EnumValueDescriptor> {
-        self.read_colon("enum")?;
-
         // TODO: read integer?
         let ident = self.tokenizer.next_ident()?;
         let value = match e.value_by_name(&ident) {
@@ -82,14 +90,10 @@ impl<'a> Parser<'a> {
     }
 
     fn read_u64(&mut self) -> ParseResult<u64> {
-        self.read_colon("u64")?;
-
         Ok(self.tokenizer.next_int_lit()?)
     }
 
     fn read_u32(&mut self) -> ParseResult<u32> {
-        self.read_colon("int value")?;
-
         let int_lit = self.tokenizer.next_int_lit()?;
         let value_u32 = int_lit as u32;
         if value_u32 as u64 != int_lit {
@@ -99,8 +103,6 @@ impl<'a> Parser<'a> {
     }
 
     fn read_i64(&mut self) -> ParseResult<i64> {
-        self.read_colon("int value")?;
-
         if self.tokenizer.next_symbol_if_eq('-')? {
             let int_lit = self.tokenizer.next_int_lit()?;
             Ok(int::neg(int_lit)?)
@@ -122,8 +124,6 @@ impl<'a> Parser<'a> {
     }
 
     fn read_f64(&mut self) -> ParseResult<f64> {
-        self.read_colon("float value")?;
-
         let minus = self.tokenizer.next_symbol_if_eq('-')?;
 
         let value = if let Ok(value) = self.tokenizer.next_int_lit() {
@@ -140,8 +140,6 @@ impl<'a> Parser<'a> {
     }
 
     fn read_bool(&mut self) -> ParseResult<bool> {
-        self.read_colon("bool value")?;
-
         if self.tokenizer.next_ident_if_eq("true")? {
             Ok(true)
         } else if self.tokenizer.next_ident_if_eq("false")? {
@@ -152,8 +150,6 @@ impl<'a> Parser<'a> {
     }
 
     fn read_string(&mut self) -> ParseResult<String> {
-        self.read_colon("string value")?;
-
         Ok(self
             .tokenizer
             .next_str_lit()
@@ -161,8 +157,6 @@ impl<'a> Parser<'a> {
     }
 
     fn read_bytes(&mut self) -> ParseResult<Vec<u8>> {
-        self.read_colon("bytes value")?;
-
         Ok(self
             .tokenizer
             .next_str_lit()
@@ -207,6 +201,7 @@ impl<'a> Parser<'a> {
                 return Err(ParseErrorWithoutLoc::MapFieldIsSpecifiedMoreThanOnce(ident));
             }
 
+            self.read_scalar_colon(field_type)?;
             let field_value = self.read_value_of_type(field_type)?;
 
             *field = Some(field_value);
@@ -259,12 +254,26 @@ impl<'a> Parser<'a> {
 
         match field.runtime_field_type() {
             RuntimeFieldType::Singular(t) => {
+                self.read_scalar_colon(&t)?;
                 let value = self.read_value_of_type(&t)?;
                 field.set_singular_field(message, value);
             }
             RuntimeFieldType::Repeated(t) => {
-                let value = self.read_value_of_type(&t)?;
-                field.mut_repeated(message).push(value);
+                self.read_scalar_colon(&t)?;
+                let list = !matches!(t, RuntimeType::Message(_))
+                    && self.tokenizer.next_symbol_if_eq('[')?;
+                if list && self.tokenizer.next_symbol_if_eq(']')? {
+                    return Ok(());
+                }
+
+                let mut values = field.mut_repeated(message);
+                loop {
+                    values.push(self.read_value_of_type(&t)?);
+                    if !list || self.tokenizer.next_symbol_if_eq(']')? {
+                        break;
+                    }
+                    self.tokenizer.next_symbol_expect_eq(',', "scalar list")?;
+                }
             }
             RuntimeFieldType::Map(k, v) => {
                 let (k, v) = self.read_map_entry(&k, &v)?;
@@ -318,4 +327,65 @@ pub fn parse_from_str<M: MessageFull>(input: &str) -> ParseWithLocResult<M> {
         });
     }
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_from_str;
+    use super::parse_from_str;
+    use crate::descriptor::FileDescriptorProto;
+    use crate::well_known_types::struct_::Struct;
+
+    #[test]
+    fn repeated_scalar_lists() {
+        let mut file = FileDescriptorProto::new();
+        file.public_dependency.push(0);
+        merge_from_str(
+            &mut file,
+            r#"public_dependency: [1, -2, 3] public_dependency: [] public_dependency: 4
+               dependency: ["a.proto", "b,c.proto"] dependency: ["d.proto"]
+               name: "test.proto""#,
+        )
+        .unwrap();
+        assert_eq!([0, 1, -2, 3, 4], file.public_dependency.as_slice());
+        assert_eq!(
+            ["a.proto", "b,c.proto", "d.proto"],
+            file.dependency.as_slice()
+        );
+        assert_eq!("test.proto", file.name());
+    }
+
+    #[test]
+    fn reject_invalid_scalar_lists() {
+        for input in [
+            "public_dependency [1]",
+            "public_dependency: [1 2]",
+            "public_dependency: [1,]",
+            "public_dependency: [1",
+            "public_dependency: [[1]]",
+            "public_dependency: [2147483648]",
+            r#"name: ["test.proto"]"#,
+        ] {
+            assert!(
+                parse_from_str::<FileDescriptorProto>(input).is_err(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn scalar_lists_inside_messages() {
+        let file = parse_from_str::<FileDescriptorProto>(
+            r#"message_type { name: "A" reserved_name: ["foo", "bar"] }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ["foo", "bar"],
+            file.message_type[0].reserved_name.as_slice()
+        );
+
+        let map = parse_from_str::<Struct>(r#"fields { key: "flag" value { bool_value: true } }"#)
+            .unwrap();
+        assert!(map.fields["flag"].bool_value());
+    }
 }
