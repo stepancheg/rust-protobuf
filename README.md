@@ -1,3 +1,5 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 # rust-protobuf
 
 <!-- https://travis-ci.org/stepancheg/rust-protobuf.png -->
